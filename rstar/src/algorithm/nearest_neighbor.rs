@@ -3,7 +3,7 @@ use crate::{
     node::{ParentNode, RTreeNode},
     object::Distance,
 };
-use crate::{Envelope, PointDistance, RTreeObject};
+use crate::{Envelope, PointDistance};
 
 #[cfg(doc)]
 use crate::RTree;
@@ -238,62 +238,51 @@ pub fn nearest_neighbor_with_distance_2<T>(
 where
     T: PointDistance,
 {
-    fn extend_heap<'a, T>(
-        nodes: &mut SmallHeap<RTreeNodeDistanceWrapper<'a, T>>,
-        node: &'a ParentNode<T>,
-        query_point: &<T::Envelope as Envelope>::Point,
-        min_max_distance: &mut Distance<T>,
-    ) where
-        T: PointDistance + 'a,
-    {
-        for child in &node.children {
-            let distance_if_less_or_equal = match child {
+    let mut nearest = None;
+    // The distance of `nearest`, and a distance within which the nodes seen so far have an element.
+    // Rounding can put the latter just below the distance of the nearest element.
+    let mut nearest_distance: Distance<T> = Bounded::max_value();
+    let mut min_max_distance: Distance<T> = Bounded::max_value();
+
+    let mut nodes = SmallHeap::new();
+    let mut current = node;
+    loop {
+        for child in &current.children {
+            match child {
                 RTreeNode::Parent(ref data) => {
-                    let distance = data.envelope.distance_2(query_point);
+                    let distance = data.envelope.distance_2(&query_point);
                     if distance.ord() <= min_max_distance.ord() {
-                        Some(distance)
-                    } else {
-                        None
+                        min_max_distance = min_inline(
+                            min_max_distance,
+                            data.envelope.min_max_dist_2(&query_point),
+                        );
+                        nodes.push(RTreeNodeDistanceWrapper {
+                            node: child,
+                            distance,
+                        });
                     }
                 }
                 RTreeNode::Leaf(ref t) => {
-                    t.distance_2_if_less_or_equal(query_point, *min_max_distance)
+                    let distance = t
+                        .distance_2_if_less_or_equal(&query_point, nearest_distance)
+                        .filter(|distance| distance.ord() < nearest_distance.ord());
+                    if let Some(distance) = distance {
+                        nearest = Some((t, distance));
+                        nearest_distance = distance;
+                        min_max_distance = min_inline(min_max_distance, distance);
+                    }
                 }
-            };
-            if let Some(distance) = distance_if_less_or_equal {
-                *min_max_distance = min_inline(
-                    *min_max_distance,
-                    child.envelope().min_max_dist_2(query_point),
-                );
-                nodes.push(RTreeNodeDistanceWrapper {
-                    node: child,
-                    distance,
-                });
             }
         }
-    }
 
-    // Calculate smallest minmax-distance
-    let mut smallest_min_max: Distance<T> = Bounded::max_value();
-    let mut nodes = SmallHeap::new();
-    extend_heap(&mut nodes, node, &query_point, &mut smallest_min_max);
-    while let Some(current) = nodes.pop() {
-        match current {
-            RTreeNodeDistanceWrapper {
+        match nodes.pop() {
+            Some(RTreeNodeDistanceWrapper {
                 node: RTreeNode::Parent(ref data),
-                ..
-            } => {
-                extend_heap(&mut nodes, data, &query_point, &mut smallest_min_max);
-            }
-            RTreeNodeDistanceWrapper {
-                node: RTreeNode::Leaf(ref t),
                 distance,
-            } => {
-                return Some((t, distance));
-            }
+            }) if distance.ord() < nearest_distance.ord() => current = data,
+            _ => return nearest,
         }
     }
-    None
 }
 
 pub fn nearest_neighbors_with_distance_2<T>(
@@ -324,7 +313,8 @@ where
 
 #[cfg(test)]
 mod test {
-    use crate::object::PointDistance;
+    use crate::aabb::AABB;
+    use crate::object::{PointDistance, RTreeObject};
     use crate::rtree::RTree;
     use crate::test_utilities::*;
 
@@ -411,6 +401,38 @@ mod test {
                 assert!(last_distance < distance);
                 last_distance = distance;
             }
+        }
+    }
+
+    #[test]
+    fn test_nearest_neighbor_with_rounded_distance() {
+        #[derive(Clone, Debug, PartialEq)]
+        struct Rounded([f64; 2]);
+
+        impl RTreeObject for Rounded {
+            type Envelope = AABB<[f64; 2]>;
+
+            fn envelope(&self) -> Self::Envelope {
+                AABB::from_point(self.0)
+            }
+        }
+
+        impl PointDistance for Rounded {
+            fn distance_2(&self, point: &[f64; 2]) -> f64 {
+                let distance = self.0.distance_2(point).sqrt();
+                distance * distance
+            }
+        }
+
+        let points = create_random_points(200, SEED_1);
+        let tree = RTree::bulk_load(points.into_iter().map(Rounded).collect());
+        for query_point in create_random_points(1000, SEED_2) {
+            let nearest = tree.nearest_neighbor(query_point).unwrap();
+            let expected = tree.nearest_neighbor_iter(query_point).next().unwrap();
+            assert_eq!(
+                nearest.distance_2(&query_point),
+                expected.distance_2(&query_point)
+            );
         }
     }
 }

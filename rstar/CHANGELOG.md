@@ -6,6 +6,9 @@
 ## Added
 - `RTree::root_mut` and `ParentNode::children_mut` provide mutable access to the internal structure of a tree, e.g. to sort the children of each node, which `iter`, `iter_mut` and the `locate_*` methods visit in order. Breaking the invariants of the tree through them is a logic error ([#276](https://github.com/georust/rstar/issues/276)).
 
+## Fixed
+- `nearest_neighbor` no longer loses the nearest element to rounding if its distance is computed with a square root, as for `geo_types::Line` and `LineString`.
+
 # 0.14.0
 
 ## Changed
